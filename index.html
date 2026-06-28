@@ -1,0 +1,1401 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>姿态回响：身体即效果器</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #000; font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+    canvas { display: block; position: fixed; top: 0; left: 0; z-index: 1; }
+
+    /* 加载提示 */
+    #loading-overlay {
+      position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      z-index: 20; pointer-events: none;
+    }
+    #loading-text {
+      color: rgba(255,255,255,0.9); font-size: 20px; letter-spacing: 0.15em;
+      text-shadow: 0 0 20px rgba(180,200,255,0.6);
+      animation: pulse 1.8s ease-in-out infinite;
+    }
+    #loading-sub {
+      color: rgba(255,255,255,0.5); font-size: 13px; margin-top: 12px; letter-spacing: 0.1em;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 0.5; }
+      50% { opacity: 1; }
+    }
+
+    /* 启动按钮 */
+    #start-btn {
+      position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      z-index: 30; display: none;
+      padding: 18px 48px; font-size: 17px; letter-spacing: 0.12em;
+      color: rgba(255,255,255,0.9); background: rgba(255,255,255,0.06);
+      border: 1px solid rgba(255,255,255,0.25); border-radius: 2px;
+      cursor: pointer; outline: none;
+      transition: all 0.4s ease;
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+    }
+    #start-btn:hover {
+      background: rgba(255,255,255,0.14); border-color: rgba(255,255,255,0.5);
+      box-shadow: 0 0 40px rgba(150,180,255,0.25);
+      color: #fff;
+    }
+    #start-btn:active { transform: translate(-50%, -50%) scale(0.96); }
+
+    /* 鼠标模拟按钮：按 S 键后显示，位于主按钮下方 */
+    #mouse-mode-btn {
+      position: fixed; top: calc(50% + 76px); left: 50%; transform: translateX(-50%);
+      z-index: 30; display: none;
+      padding: 12px 32px; font-size: 14px; letter-spacing: 0.1em;
+      color: rgba(255,255,255,0.5); background: rgba(255,255,255,0.03);
+      border: 1px solid rgba(255,255,255,0.15); border-radius: 2px;
+      cursor: pointer; outline: none;
+      transition: all 0.4s ease;
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+    }
+    #mouse-mode-btn:hover {
+      background: rgba(255,255,255,0.1); border-color: rgba(255,255,255,0.35);
+      color: rgba(255,255,255,0.85);
+      box-shadow: 0 0 30px rgba(180,150,255,0.2);
+    }
+    #mouse-mode-btn:active { transform: translateX(-50%) scale(0.96); }
+
+    /* 状态提示 */
+    #status-hint {
+      position: fixed; bottom: 32px; left: 50%; transform: translateX(-50%);
+      z-index: 15; color: rgba(255,255,255,0.45); font-size: 13px;
+      letter-spacing: 0.08em; pointer-events: none;
+      transition: opacity 0.8s;
+    }
+
+    /* 参数指示器 */
+    #params {
+      position: fixed; top: 24px; right: 24px; z-index: 15;
+      display: flex; flex-direction: column; gap: 6px;
+      pointer-events: none; opacity: 0; transition: opacity 0.8s;
+    }
+    #params.visible { opacity: 1; }
+    .param-row {
+      display: flex; align-items: center; gap: 10px;
+      color: rgba(255,255,255,0.5); font-size: 11px; letter-spacing: 0.06em;
+    }
+    .param-bar {
+      width: 80px; height: 3px; background: rgba(255,255,255,0.1); border-radius: 2px; overflow: hidden;
+    }
+    .param-fill {
+      height: 100%; border-radius: 2px; transition: width 0.15s ease;
+    }
+    .param-fill.reverb { background: linear-gradient(90deg, #6a5acd, #00bfff); }
+    .param-fill.filter { background: linear-gradient(90deg, #4a3cd0, #f0a030); }
+    .param-fill.delay  { background: linear-gradient(90deg, #ff6b9d, #c44dff); }
+    .param-fill.dist   { background: linear-gradient(90deg, #ff4444, #ff8800); }
+  </style>
+</head>
+<body>
+
+  <!-- 加载层 -->
+  <div id="loading-overlay">
+    <div id="loading-text">Loading model...</div>
+    <div id="loading-sub">handpose model downloading</div>
+  </div>
+
+  <!-- 启动按钮 -->
+  <button id="start-btn">点 击 开 始 体 验</button>
+
+  <!-- 鼠标模拟按钮（按 S 键后显示） -->
+  <button id="mouse-mode-btn">🖱 鼠标模拟模式</button>
+
+  <!-- 状态提示 -->
+  <div id="status-hint">正在准备...</div>
+
+  <!-- 参数指示器 -->
+  <div id="params">
+    <div class="param-row">
+      <span>REVERB</span>
+      <div class="param-bar"><div class="param-fill reverb" id="reverb-fill" style="width:20%"></div></div>
+    </div>
+    <div class="param-row">
+      <span>FILTER</span>
+      <div class="param-bar"><div class="param-fill filter" id="filter-fill" style="width:50%"></div></div>
+    </div>
+    <div class="param-row">
+      <span>DELAY</span>
+      <div class="param-bar"><div class="param-fill delay" id="delay-fill" style="width:10%"></div></div>
+    </div>
+    <div class="param-row">
+      <span>DIST</span>
+      <div class="param-bar"><div class="param-fill dist" id="dist-fill" style="width:0%"></div></div>
+    </div>
+  </div>
+
+  <!-- CDN 脚本 -->
+  <script src="https://cdn.jsdelivr.net/npm/p5@1.9.0/lib/p5.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/ml5@0.12.2/dist/ml5.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tone@14.7.77/build/Tone.min.js"></script>
+
+  <script>
+  /* ================================================================
+     姿态回响：身体即效果器  (Pose Echo: Body as an Effects Processor)
+     技术栈: p5.js 1.9.0 | ml5.js 0.12.2 (handpose) | Tone.js 14.7.77
+     ================================================================ */
+
+  // ==================== 全局状态变量 ====================
+
+  let video;                  // p5 摄像头捕获对象
+  let handposeModel;          // ml5 handpose 模型实例
+  let modelLoaded = false;    // 模型是否加载完成
+  let predictions = [];       // 手部预测结果
+
+  // 手部状态
+  let handDetected = false;
+  let palmX = 0, palmY = 0;           // 当前掌心画布坐标
+  let prevPalmX = 0, prevPalmY = 0;   // 上一帧掌心坐标
+  let palmVelocity = 0;               // 掌心移动速度（帧间位移）
+  let smoothedVelocity = 0;           // 平滑后的速度
+  let isFist = false;                 // 是否握拳
+  let twoHands = false;               // 是否检测到双手
+  let hand1Pos = null, hand2Pos = null; // 双手坐标
+
+  // 残影轨迹存储
+  let trailPositions = [];
+  const MAX_TRAIL = 28;
+
+  // 音频状态
+  let audioStarted = false;
+  let polySynth, bassSynth;           // 复音合成器 + 低音合成器
+  let reverb, filter, delay, distortion; // 效果器节点
+
+  // 音频参数目标值（用于平滑过渡）
+  let targetReverbWet = 0.2;
+  let targetFilterFreq = 2000;
+  let targetDelayFeedback = 0.15;
+  let targetDelayWet = 0.1;
+  let targetDistortion = 0;
+
+  // 故障效果的种子（每帧随机但可控）
+  let glitchSeed = 0;
+
+  // 鼠标模拟模式新增：全局变量
+  let useMouse = true;           // 默认鼠标模拟模式（零等待启动），摄像头模型后台加载
+  let prevMouseX = 0, prevMouseY = 0; // 上一帧鼠标坐标
+  let mouseSpeed = 0;           // 鼠标移动速度（帧间位移）
+
+  // 视觉增强：粒子系统
+  let particles = [];
+  const MAX_PARTICLES = 250;
+
+  // 视觉增强：频谱分析
+  let analyser = null;
+
+  // 视觉增强：状态文字动画计时器
+  let statusTextAlpha = 0;
+
+  // 流体波纹新增：噪声流粒子数组
+  let flowParticles = [];
+  const MAX_FLOW_PARTICLES = 200;
+
+  // 隐身效果新增：摄像头/背景透明度控制
+  let videoAlpha = 255;       // 当前透明度（平滑过渡中）
+  let targetVideoAlpha = 255; // 目标透明度
+
+  // 摄像头检测：未检测到摄像头时的兜底标记
+  let cameraFailed = false;   // 摄像头不可用（权限拒绝/无摄像头）
+
+  // 背景减除隐身效果：背景捕获与像素级隐身
+  let bgFull = null;          // 全尺寸背景帧
+  let bgSmall = null;         // 缩小版背景（160x120 用于像素运算）
+  let camSmall = null;        // 缩小版当前帧
+  let diffResult = null;      // 像素比较结果图
+  const CAP_W = 160;          // 低分辨率宽
+  const CAP_H = 120;          // 低分辨率高
+  const BG_THRESHOLD = 500;   // 像素差异阈值（各通道差平方和）
+  let capturePhase = 'idle';  // idle | countdown | capturing | done
+  let captureCountdown = 5;   // 倒计时秒数（给足用户离开时间）
+  let captureFrameCount = 0;  // 倒计时/提示帧计数器
+
+  // ==================== p5.js 初始化 ====================
+
+  function setup() {
+    createCanvas(windowWidth, windowHeight);
+    pixelDensity(1);
+
+    // 默认鼠标模拟模式：零等待，欢迎动画后直接显示启动按钮
+    modelLoaded = true;
+    handDetected = true;
+    setTimeout(() => {
+      document.getElementById('loading-overlay').style.display = 'none';
+      document.getElementById('start-btn').style.display = 'block';
+      document.getElementById('status-hint').textContent = '鼠标模拟模式 — 点击按钮启动';
+    }, 800);
+
+    // 后台加载摄像头和模型（不阻塞主流程）
+    video = createCapture(VIDEO);
+    video.size(640, 480);
+    video.hide();
+    // 暗环境优化：提高视频亮度与对比度，辅助手部识别
+    video.elt.style.filter = 'brightness(1.4) contrast(1.15)';
+
+    handposeModel = ml5.handpose(video.elt, modelReady);
+    handposeModel.on('predict', gotHands);
+
+    // 摄像头可用性快速检测：2 秒仍无画面则标记失败
+    setTimeout(() => {
+      if (!video || video.width === 0 || video.height === 0) {
+        cameraFailed = true;
+      }
+    }, 2000);
+
+    textAlign(CENTER, CENTER);
+    textFont('sans-serif');
+  }
+
+  /** 模型加载完成回调（后台加载，不打断鼠标模式） */
+  function modelReady() {
+    modelLoaded = true;
+    if (useMouse) {
+      document.getElementById('status-hint').textContent =
+        '✓ 鼠标模拟模式 + 摄像头已就绪 | 点击按钮启动';
+      return;
+    }
+    document.getElementById('loading-overlay').style.display = 'none';
+    document.getElementById('start-btn').style.display = 'block';
+    document.getElementById('status-hint').textContent = '模型已就绪，点击按钮开始';
+  }
+
+  /** 手部预测回调 */
+  function gotHands(results) {
+    if (useMouse) return; // 鼠标模拟模式：跳过手部检测回调
+    predictions = results;
+  }
+
+  // ==================== 音频引擎初始化 ====================
+
+  async function initAudio() {
+    // 必须由用户手势触发
+    await Tone.start();
+
+    // --- 效果器节点 ---
+
+    // 混响：营造空间感
+    reverb = new Tone.Reverb({
+      decay: 8,
+      wet: 0.2
+    });
+    await reverb.generate(); // 等待混响脉冲响应生成
+
+    // 滤波器：低通/高通，控制音色明暗
+    filter = new Tone.Filter({
+      type: 'lowpass',
+      frequency: 2000,
+      rolloff: -12
+    });
+
+    // 延迟：回声效果
+    delay = new Tone.FeedbackDelay({
+      delayTime: '8n',
+      feedback: 0.15,
+      wet: 0.1
+    });
+
+    // 失真：温暖过载
+    distortion = new Tone.Distortion({
+      distortion: 0.05,
+      wet: 0
+    });
+
+    // --- 合成器 ---
+
+    // 复音合成器：琶音用，三角波温暖音色
+    // Tone.js 14 中 PolySynth 接受单个 options 对象，voice 指定每个复音的合成器类型
+    polySynth = new Tone.PolySynth({
+      maxPolyphony: 8,
+      voice: Tone.Synth,
+      options: {
+        oscillator: {
+          type: 'triangle'  // 三角波：温暖圆润
+        },
+        envelope: {
+          attack: 0.02,
+          decay: 0.4,
+          sustain: 0.2,
+          release: 1.5
+        }
+      },
+      volume: -8
+    });
+
+    // 单音合成器：低音持续音，正弦波纯净
+    bassSynth = new Tone.MonoSynth({
+      oscillator: {
+        type: 'sine'
+      },
+      envelope: {
+        attack: 0.1,
+        decay: 0.3,
+        sustain: 0.8,
+        release: 2
+      },
+      filterEnvelope: {
+        attack: 0.02,
+        decay: 0.2,
+        sustain: 0.4,
+        release: 0.5
+      }
+    }).set({ volume: -10 });
+
+    // --- 信号链: 合成器 → 滤波器 → 混响 → 延迟 → 失真 → 输出 ---
+    polySynth.connect(filter);
+    bassSynth.connect(filter);
+    filter.connect(reverb);
+    reverb.connect(delay);
+    delay.connect(distortion);
+
+    // 视觉增强：FFT 频谱分析器，从失真后取信号
+    analyser = new Tone.Analyser({ type: 'fft', size: 128 });
+    distortion.connect(analyser);
+
+    distortion.toDestination();
+
+    // --- 音乐编排 ---
+
+    // Cmaj7 琶音循环: C E G B，上下行交替
+    const arpNotes = ['C4', 'E4', 'G4', 'B4', 'C5', 'B4', 'G4', 'E4'];
+    let arpIdx = 0;
+
+    Tone.Transport.scheduleRepeat((time) => {
+      const note = arpNotes[arpIdx];
+      // 轻微力度随机化，让声音更自然
+      const vel = 0.2 + Math.random() * 0.08;
+      polySynth.triggerAttackRelease(note, '8n', time, vel);
+      arpIdx = (arpIdx + 1) % arpNotes.length;
+    }, '8n');
+
+    // 低音持续音：每 2 小节一个音符，缓慢变化
+    const bassNotes = ['C2', 'C2', 'G2', 'A2'];
+    let bassIdx = 0;
+
+    Tone.Transport.scheduleRepeat((time) => {
+      bassSynth.triggerAttackRelease(bassNotes[bassIdx], '2n', time, 0.3);
+    }, '2n');
+
+    // 每 4 小节更换低音音符
+    Tone.Transport.scheduleRepeat(() => {
+      bassIdx = (bassIdx + 1) % bassNotes.length;
+    }, '4m');
+
+    // 速度和启动
+    Tone.Transport.bpm.value = 68;
+    Tone.Transport.start();
+
+    audioStarted = true;
+
+    // 显示参数面板
+    document.getElementById('params').classList.add('visible');
+    if (useMouse) {
+      document.getElementById('status-hint').textContent =
+        '鼠标上下 → 混响 | 左右 → 滤波 | 左键按住 → 延迟 | 快速移动 → 失真';
+    } else {
+      document.getElementById('status-hint').textContent =
+        '手越高 → 混响越大 | 手左右 → 音色冷暖 | 握拳 → 延迟回声 | 快速移动 → 失真故障';
+    }
+  }
+
+  // ==================== 手部数据处理 ====================
+
+  function processHands() {
+    if (useMouse) return; // 鼠标模拟模式：跳过手部检测逻辑
+    if (!modelLoaded || !predictions || predictions.length === 0) {
+      handDetected = false;
+      return;
+    }
+
+    handDetected = true;
+
+    // ---- 处理第一只手 ----
+    const hand = predictions[0];
+
+    // 暗环境优化：降低置信度阈值以在低光下仍能检测到手
+    if (hand.handInViewConfidence < 0.3) {
+      handDetected = false;
+      return;
+    }
+
+    const lm = hand.landmarks; // 21 个关键点 [x, y, z]
+
+    // 视觉增强：使用食指指尖(keypoint 8)作为交互锚点，替代手腕/掌心中心
+    const tipIdx = 8; // 食指指尖
+    const palmCX = (lm[0][0] + lm[9][0]) / 2; // 保留用于握拳检测（掌心中心）
+    const palmCY = (lm[0][1] + lm[9][1]) / 2;
+    const tipX = lm[tipIdx][0];
+    const tipY = lm[tipIdx][1];
+
+    // 从视频坐标映射到画布坐标（视频 640x480 → 画布 windowWidth×windowHeight）
+    const scaleX = width / video.width;
+    const scaleY = height / video.height;
+
+    // 镜像 X（因为摄像头画面做了镜像绘制），使用指尖坐标
+    palmX = width - tipX * scaleX;
+    palmY = tipY * scaleY;
+
+    // ---- 计算掌心移动速度（帧间位移）----
+    const rawVel = dist(palmX, palmY, prevPalmX, prevPalmY);
+    smoothedVelocity = lerp(smoothedVelocity, rawVel, 0.25);
+    palmVelocity = smoothedVelocity;
+
+    prevPalmX = palmX;
+    prevPalmY = palmY;
+
+    // ---- 握拳检测：五个指尖到掌心的距离 ----
+    const fingertips = [4, 8, 12, 16, 20]; // 拇指尖、食指尖、中指尖、无名指尖、小指尖
+    let curledCount = 0;
+    for (const idx of fingertips) {
+      const d = dist(palmCX, palmCY, lm[idx][0], lm[idx][1]);
+      if (d < 50) curledCount++; // 阈值 50px（视频坐标）
+    }
+    isFist = curledCount >= 4; // 至少 4 个手指弯曲视为握拳
+
+    // ---- 更新残影轨迹 ----
+    if (isFist) {
+      trailPositions.push({ x: palmX, y: palmY });
+      // 超过最大长度时移除最旧的
+      if (trailPositions.length > MAX_TRAIL) trailPositions.shift();
+    } else if (trailPositions.length > 0) {
+      // 非握拳时逐步清除残影
+      trailPositions.shift();
+    }
+
+    // ---- 检测双手 ----
+    if (predictions.length >= 2) {
+      twoHands = true;
+      const lm2 = predictions[1].landmarks;
+      const pcx2 = (lm2[0][0] + lm2[9][0]) / 2;
+      const pcy2 = (lm2[0][1] + lm2[9][1]) / 2;
+      hand1Pos = { x: palmX, y: palmY };
+      hand2Pos = { x: width - pcx2 * scaleX, y: pcy2 * scaleY };
+    } else {
+      twoHands = false;
+      hand1Pos = null;
+      hand2Pos = null;
+    }
+  }
+
+  // ==================== 鼠标模拟处理 ====================
+  // 鼠标模拟模式新增：用鼠标位置和按键模拟手部数据
+
+  function processMouse() {
+    palmX = mouseX;
+    palmY = mouseY;
+
+    // 鼠标模拟模式标记已就绪
+    handDetected = true;
+
+    // 计算鼠标移动速度（帧间位移）
+    const rawMouseSpeed = dist(mouseX, mouseY, prevMouseX, prevMouseY);
+    mouseSpeed = lerp(mouseSpeed, rawMouseSpeed, 0.25);
+    palmVelocity = mouseSpeed;
+
+    // 鼠标左键按下模拟握拳
+    isFist = mouseIsPressed;
+
+    prevMouseX = mouseX;
+    prevMouseY = mouseY;
+
+    // 更新残影轨迹
+    if (isFist) {
+      trailPositions.push({ x: palmX, y: palmY });
+      if (trailPositions.length > MAX_TRAIL) trailPositions.shift();
+    } else if (trailPositions.length > 0) {
+      trailPositions.shift();
+    }
+
+    // 鼠标模拟模式不支持双手检测
+    twoHands = false;
+    hand1Pos = null;
+    hand2Pos = null;
+  }
+
+  // ==================== 视觉层 1: 摄像头画面 ====================
+
+  function drawCameraLayer() {
+    push();
+    // 背景减除隐身效果：握拳时使用像素级背景减除，人物透明
+    const useSub = isFist && bgFull && capturePhase === 'done';
+    if (useSub) {
+      drawBackgroundSubtraction();
+    } else {
+      // 原有摄像头绘制（或平滑过渡到背景减除）
+      tint(255, videoAlpha);
+      // 镜像翻转
+      translate(width, 0);
+      scale(-1, 1);
+      image(video, 0, 0, width, height);
+    }
+    pop();
+  }
+
+  // ==================== 背景减除隐身效果 ====================
+
+  /** 捕获当前摄像头帧作为背景 */
+  function captureBackground() {
+    if (!video || video.width === 0) return;
+    const vw = video.width, vh = video.height;
+    // 全尺寸背景
+    bgFull = createImage(vw, vh);
+    bgFull.copy(video, 0, 0, vw, vh, 0, 0, vw, vh);
+    // 缩小版背景用于像素运算
+    bgSmall = createImage(CAP_W, CAP_H);
+    bgSmall.copy(video, 0, 0, vw, vh, 0, 0, CAP_W, CAP_H);
+    bgSmall.loadPixels();
+    // 初始化临时图像
+    camSmall = createImage(CAP_W, CAP_H);
+    diffResult = createImage(CAP_W, CAP_H);
+  }
+
+  /** 逐像素背景减除：将人物区域替换为背景，实现隐身 */
+  function drawBackgroundSubtraction() {
+    if (!bgSmall || !camSmall || !diffResult || !bgFull) return;
+    const vw = video.width, vh = video.height;
+    // 缩小当前帧
+    camSmall.copy(video, 0, 0, vw, vh, 0, 0, CAP_W, CAP_H);
+    camSmall.loadPixels();
+    bgSmall.loadPixels();
+    diffResult.loadPixels();
+    const threshold = BG_THRESHOLD;
+    const len = camSmall.pixels.length;
+    for (let i = 0; i < len; i += 4) {
+      const dr = camSmall.pixels[i]     - bgSmall.pixels[i];
+      const dg = camSmall.pixels[i + 1] - bgSmall.pixels[i + 1];
+      const db = camSmall.pixels[i + 2] - bgSmall.pixels[i + 2];
+      const diff = dr * dr + dg * dg + db * db;
+      if (diff < threshold) {
+        // 背景像素：使用当前帧（实时背景）
+        diffResult.pixels[i]     = camSmall.pixels[i];
+        diffResult.pixels[i + 1] = camSmall.pixels[i + 1];
+        diffResult.pixels[i + 2] = camSmall.pixels[i + 2];
+      } else {
+        // 前景（人物）像素：替换为已捕获的背景，人物消失
+        diffResult.pixels[i]     = bgSmall.pixels[i];
+        diffResult.pixels[i + 1] = bgSmall.pixels[i + 1];
+        diffResult.pixels[i + 2] = bgSmall.pixels[i + 2];
+      }
+      diffResult.pixels[i + 3] = 255;
+    }
+    diffResult.updatePixels();
+    // 绘制结果（镜像 + 自适应缩放）
+    push();
+    tint(255, videoAlpha);
+    translate(width, 0);
+    scale(-1, 1);
+    image(diffResult, 0, 0, width, height);
+    pop();
+  }
+
+  // ==================== 背景层（鼠标模拟模式） ====================
+  // 鼠标模拟模式新增：深紫黑径向渐变背景替代摄像头画面
+
+  function drawBackgroundLayer() {
+    const ctx = drawingContext;
+    const grad = ctx.createRadialGradient(
+      width / 2, height / 2, 0,
+      width / 2, height / 2, max(width, height) * 0.7
+    );
+    grad.addColorStop(0, '#1a0a2e');
+    grad.addColorStop(0.5, '#0d0518');
+    grad.addColorStop(1, '#000000');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  // ==================== 视觉层 2: 色彩滤镜渐变 ====================
+  // 掌心 X 坐标 → 全局色彩映射：左蓝紫 / 右暖金
+
+  function drawColorOverlay() {
+    const normX = constrain(palmX / width, 0, 1);
+
+    const ctx = drawingContext;
+    const grad = ctx.createLinearGradient(0, 0, width, 0);
+
+    // 左端：蓝紫色（冷色调）
+    grad.addColorStop(0, 'rgba(70, 40, 180, 0.22)');
+    // 手部位置：过渡区（弱化）
+    grad.addColorStop(Math.max(0, normX - 0.08), 'rgba(70, 40, 180, 0.06)');
+    grad.addColorStop(Math.min(1, normX + 0.08), 'rgba(220, 160, 40, 0.06)');
+    // 右端：暖金色
+    grad.addColorStop(1, 'rgba(220, 140, 30, 0.22)');
+
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  // ==================== 视觉层 3: 手势光晕 ====================
+  // 掌心 Y 坐标 → 混响 wet 值 → 光晕半径和透明度
+
+  function drawHandGlow() {
+    const reverbWet = reverb ? reverb.wet.value : 0.2;
+    // 背景减除隐身效果：隐身时光晕微微闪烁，不带粒子
+    const isStealthActive = isFist && !useMouse && bgFull && capturePhase === 'done';
+    const pulse = isStealthActive ? 0.7 + 0.3 * sin(frameCount * 0.08) : 1.0;
+    const stealthMultiplier = isFist ? 1.35 * pulse : 1.0;
+    const glowRadius = map(reverbWet, 0.05, 0.7, 35, 220) * (1 + (stealthMultiplier - 1) * 0.3);
+    const glowAlpha = map(reverbWet, 0.05, 0.7, 60, 200) * stealthMultiplier;
+
+    const ctx = drawingContext;
+
+    // 外层光晕
+    const outerGrad = ctx.createRadialGradient(palmX, palmY, 0, palmX, palmY, glowRadius);
+    outerGrad.addColorStop(0, `rgba(200, 220, 255, ${glowAlpha / 255})`);
+    outerGrad.addColorStop(0.25, `rgba(140, 170, 255, ${glowAlpha / 510})`);
+    outerGrad.addColorStop(0.55, `rgba(80, 80, 220, ${glowAlpha / 1020})`);
+    outerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = outerGrad;
+    ctx.fillRect(palmX - glowRadius, palmY - glowRadius, glowRadius * 2, glowRadius * 2);
+
+    // 内层高亮
+    const innerRadius = glowRadius * 0.28;
+    const innerGrad = ctx.createRadialGradient(palmX, palmY, 0, palmX, palmY, innerRadius);
+    innerGrad.addColorStop(0, 'rgba(255, 255, 255, 0.7)');
+    innerGrad.addColorStop(0.5, 'rgba(220, 230, 255, 0.2)');
+    innerGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = innerGrad;
+    ctx.fillRect(palmX - innerRadius, palmY - innerRadius, innerRadius * 2, innerRadius * 2);
+  }
+
+  // ==================== 视觉层 4: 残影拖尾 ====================
+  // 握拳状态 → 延迟 feedback/mix → 残影序列
+
+  function drawTrails() {
+    const num = trailPositions.length;
+    if (num < 2) return;
+
+    for (let i = 0; i < num; i++) {
+      const pos = trailPositions[i];
+      // 越旧的点越透明、越小
+      const t = i / (num - 1); // 0 = 最旧, 1 = 最新
+      const alpha = map(t, 0, 1, 8, 170);
+      const sz = map(t, 0, 1, 6, 45);
+
+      noStroke();
+
+      // 主体剪影
+      fill(180, 200, 255, alpha);
+      ellipse(pos.x, pos.y, sz, sz);
+
+      // 最近几个点加额外光晕增强拖尾感
+      if (i > num - 5) {
+        fill(220, 240, 255, alpha * 0.45);
+        ellipse(pos.x, pos.y, sz * 1.6, sz * 1.6);
+      }
+    }
+  }
+
+  // ==================== 视觉层 5: Glitch 故障艺术 ====================
+  // 掌心速度 → 失真量 → 水平撕裂、色散、像素块移位
+
+  function drawGlitch() {
+    // 将速度映射到故障强度 0-1
+    const intensity = constrain(palmVelocity / 28, 0, 1);
+    if (intensity < 0.05) return;
+
+    // 随机种子保证每帧效果一致（避免闪烁）
+    glitchSeed = (glitchSeed + 1) % 1000;
+    randomSeed(glitchSeed);
+
+    // ---- 水平撕裂: 随机切出若干水平条带并偏移 ----
+    const numSlices = floor(map(intensity, 0, 1, 1, 8));
+    for (let i = 0; i < numSlices; i++) {
+      const y = random(height);
+      const sliceH = random(2, 16 * intensity);
+      const offsetX = floor(random(-45, 45) * intensity);
+
+      // 确保源区域和目标区域均在画布范围内
+      const srcX = offsetX < 0 ? -offsetX : 0;
+      const dstX = offsetX > 0 ? offsetX : 0;
+      const sliceW = max(1, width - abs(offsetX));
+      copy(srcX, y, sliceW, sliceH, dstX, y, sliceW, sliceH);
+    }
+
+    // ---- RGB 色散: 红蓝通道偏移 ----
+    blendMode(ADD);
+    for (let i = 0; i < numSlices; i++) {
+      if (random() < 0.35) {
+        const y = random(height);
+        const sliceH = random(2, 10 * intensity);
+        const offset = random(3, 15) * intensity;
+
+        noStroke();
+        // 红色通道向左偏移
+        fill(255, 0, 0, 18 * intensity);
+        rect(0, y, width, sliceH);
+        // 蓝色通道向右偏移
+        fill(0, 0, 255, 18 * intensity);
+        rect(offset, y + 1, width, sliceH);
+      }
+    }
+    blendMode(BLEND);
+
+    // ---- 像素块位移: 随机黑色方块模拟数据损坏 ----
+    if (intensity > 0.4) {
+      const numBlocks = floor(map(intensity, 0.4, 1, 1, 6));
+      for (let i = 0; i < numBlocks; i++) {
+        const bx = random(width);
+        const by = random(height);
+        const bw = random(6, 35 * intensity);
+        const bh = random(3, 14 * intensity);
+        fill(0, random(30, 140));
+        noStroke();
+        rect(bx, by, bw, bh);
+      }
+    }
+
+    // ---- 扫描线: 模拟 CRT 故障 ----
+    if (intensity > 0.6) {
+      noStroke();
+      for (let i = 0; i < 3; i++) {
+        const y = random(height);
+        fill(255, 255, 255, random(8, 25) * intensity);
+        rect(0, y, width, 1);
+      }
+    }
+  }
+
+  // ==================== 视觉层 6: 双手粒子 ====================
+  // 双手间距 → 双手之间生成粒子、连线、旋转几何图形
+
+  function drawTwoHandParticles() {
+    if (!hand1Pos || !hand2Pos) return;
+
+    const d = dist(hand1Pos.x, hand1Pos.y, hand2Pos.x, hand2Pos.y);
+    const midX = (hand1Pos.x + hand2Pos.x) / 2;
+    const midY = (hand1Pos.y + hand2Pos.y) / 2;
+
+    // ---- 连接线 ----
+    noFill();
+    stroke(255, 255, 255, 25);
+    strokeWeight(1);
+    line(hand1Pos.x, hand1Pos.y, hand2Pos.x, hand2Pos.y);
+
+    // ---- 线上粒子 ----
+    const numParticles = floor(map(d, 40, 500, 3, 16, true));
+    for (let i = 0; i < numParticles; i++) {
+      const t = i / (numParticles - 1);
+      const px = lerp(hand1Pos.x, hand2Pos.x, t);
+      const py = lerp(hand1Pos.y, hand2Pos.y, t);
+      const sz = map(d, 40, 500, 2, 12);
+
+      noStroke();
+      fill(255, 255, 255, 80 + 50 * sin(frameCount * 0.08 + i * 0.7));
+      ellipse(px + random(-4, 4), py + random(-4, 4), sz, sz);
+    }
+
+    // ---- 中心旋转几何图形 ----
+    push();
+    translate(midX, midY);
+    rotate(frameCount * 0.015);
+    noFill();
+    stroke(255, 255, 255, 35);
+    strokeWeight(1.2);
+    const shapeSize = map(d, 40, 500, 18, 75);
+    // 六芒星效果
+    for (let i = 0; i < 6; i++) {
+      rotate(PI / 3);
+      line(0, 0, shapeSize, 0);
+    }
+    // 外圈
+    ellipse(0, 0, shapeSize * 1.6, shapeSize * 1.6);
+    pop();
+  }
+
+  // ==================== 视觉增强：指尖粒子喷射 ====================
+
+  function updateAndDrawParticles() {
+    const filterNorm = constrain(targetFilterFreq / 8000, 0, 1);
+
+    // 每帧从指尖发射 3-5 个粒子
+    const emitCount = floor(random(3, 6));
+    for (let i = 0; i < emitCount; i++) {
+      const angle = random(TWO_PI);
+      const speed = random(1, 4);
+      // 粒子颜色随滤波状态：低通蓝紫 → 高通暖金
+      const r = lerp(140, 255, filterNorm);
+      const g = lerp(100, 200, filterNorm);
+      const b = lerp(255, 80, filterNorm);
+      particles.push({
+        x: palmX,
+        y: palmY,
+        vx: cos(angle) * speed + random(-1, 1),
+        vy: sin(angle) * speed * 0.7 - random(0, 1.5),
+        life: 1,
+        decay: random(0.012, 0.035),
+        size: random(2, 7),
+        r, g, b
+      });
+    }
+
+    // 更新并绘制粒子
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vy += 0.04; // 微弱重力
+      p.life -= p.decay;
+
+      if (p.life <= 0) {
+        particles.splice(i, 1);
+        continue;
+      }
+
+      noStroke();
+      fill(p.r, p.g, p.b, p.life * 200);
+      ellipse(p.x, p.y, p.size * p.life);
+    }
+
+    // 限制总数
+    while (particles.length > MAX_PARTICLES) particles.shift();
+  }
+
+  // ==================== 视觉增强：动态环形仪表 ====================
+
+  function drawRingGauge() {
+    const cx = width - 64;
+    const cy = height - 64;
+    const r = 36;
+    const reverbWet = constrain(targetReverbWet, 0.05, 0.7);
+    const filterNorm = constrain(targetFilterFreq / 8000, 0, 1);
+
+    const ctx = drawingContext;
+
+    // 底色圆环
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, TWO_PI);
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+
+    // 填充弧：表示混响湿声量
+    const startAngle = -HALF_PI;
+    const arcLength = map(reverbWet, 0.05, 0.7, 0.08, 1.6);
+    const endAngle = startAngle + arcLength * PI;
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, startAngle, endAngle);
+    // 颜色随滤波状态
+    const rCol = floor(lerp(120, 255, filterNorm));
+    const gCol = floor(lerp(80, 190, filterNorm));
+    const bCol = floor(lerp(220, 70, filterNorm));
+    ctx.strokeStyle = `rgba(${rCol},${gCol},${bCol},0.75)`;
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // 仪表文字
+    push();
+    noStroke();
+    fill(255, 255, 255, 70);
+    textSize(10);
+    textAlign(CENTER, CENTER);
+    text('RVB', cx, cy - 4);
+    textSize(9);
+    fill(255, 255, 255, 45);
+    text(floor(reverbWet * 100) + '%', cx, cy + 12);
+    pop();
+  }
+
+  // ==================== 视觉增强：状态文字 ====================
+
+  function drawStatusText() {
+    let label = '';
+    const isDelayActive = isFist;
+    const isDistActive = palmVelocity > 10;
+    const isHighReverb = targetReverbWet > 0.45;
+    const isLowFilter = targetFilterFreq < 2500;
+    const isHighFilter = targetFilterFreq > 5500;
+
+    // 按优先级选取提示词
+    if (isDistActive) {
+      label = '故障撕裂';
+    } else if (isDelayActive) {
+      label = '回声缠绕';
+    } else if (isHighReverb) {
+      label = '空灵殿堂';
+    } else if (isLowFilter && !isHighReverb) {
+      label = '深海';
+    } else if (isHighFilter && !isHighReverb) {
+      label = '燃烧';
+    } else {
+      label = '静谧空间';
+    }
+
+    // 呼吸动画
+    const pulse = 1 + 0.05 * sin(frameCount * 0.05);
+    const alpha = 70 + 50 * sin(frameCount * 0.04);
+
+    push();
+    translate(24, 24);
+    noStroke();
+    fill(255, 255, 255, alpha);
+    textSize(26 * pulse);
+    textAlign(LEFT, TOP);
+    text(label, 0, 0);
+
+    // 小字描述当前主要映射
+    let detail = '';
+    if (isDelayActive) detail = '握拳 · 延迟 ↑';
+    else if (isDistActive) detail = '快速移动 · 失真 ↑';
+    else if (isHighReverb) detail = '手上移 · 混响 ↑';
+    else if (isLowFilter) detail = '左移 · 滤波 ↓';
+    else if (isHighFilter) detail = '右移 · 滤波 ↑';
+
+    if (detail) {
+      fill(255, 255, 255, alpha * 0.5);
+      textSize(12);
+      text(detail, 0, 32);
+    }
+    pop();
+  }
+
+  // ==================== 视觉增强：音频频谱光晕 ====================
+
+  function drawSpectrumGlow() {
+    if (!audioStarted || !analyser) return;
+
+    const spectrum = analyser.getValue();
+
+    // 计算低、中、高频段能量
+    let low = 0, mid = 0, high = 0;
+    const len = spectrum.length;
+    for (let i = 0; i < len; i++) {
+      const val = Math.abs(spectrum[i]);
+      if (i < len * 0.3) low += val;
+      else if (i < len * 0.6) mid += val;
+      else high += val;
+    }
+    low = constrain(low / (len * 0.3) * 0.5, 0, 1);
+    mid = constrain(mid / (len * 0.3) * 0.5, 0, 1);
+    high = constrain(high / (len * 0.4) * 0.5, 0, 1);
+
+    const filterNorm = constrain(targetFilterFreq / 8000, 0, 1);
+    const rCol = floor(lerp(50, 180, filterNorm));
+    const gCol = floor(lerp(30, 130, filterNorm));
+    const bCol = floor(lerp(160, 50, filterNorm));
+
+    const ctx = drawingContext;
+
+    // 三个圆形光晕，分别对应低频、中频、高频
+    const spots = [
+      { x: width * 0.25, y: height * 0.3, energy: low,  baseR: 140 },
+      { x: width * 0.7,  y: height * 0.25, energy: mid,  baseR: 110 },
+      { x: width * 0.5,  y: height * 0.65, energy: high, baseR: 90  }
+    ];
+
+    for (const s of spots) {
+      const radius = s.baseR + s.energy * 100;
+      const grad = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, radius);
+      grad.addColorStop(0, `rgba(${rCol},${gCol},${bCol},${0.035 + s.energy * 0.04})`);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(s.x - radius, s.y - radius, radius * 2, radius * 2);
+    }
+  }
+
+  // ==================== 视觉增强：魔法光标 ====================
+
+  function drawCustomCursor() {
+    const cx = palmX;
+    const cy = palmY;
+    const crossSize = 12;
+    const glowRadius = 24;
+
+    const ctx = drawingContext;
+
+    // 外发光层
+    const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowRadius);
+    grad.addColorStop(0, 'rgba(255,255,255,0.18)');
+    grad.addColorStop(0.5, 'rgba(200,220,255,0.06)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(cx - glowRadius, cy - glowRadius, glowRadius * 2, glowRadius * 2);
+
+    // 十字星
+    noFill();
+    stroke(255, 255, 255, 160);
+    strokeWeight(1);
+    line(cx - crossSize, cy, cx + crossSize, cy);
+    line(cx, cy - crossSize, cx, cy + crossSize);
+
+    // 中心亮点
+    noStroke();
+    fill(255, 255, 255, 200);
+    ellipse(cx, cy, 3, 3);
+
+    // 外圈
+    noFill();
+    stroke(255, 255, 255, 50);
+    strokeWeight(0.8);
+    ellipse(cx, cy, 14, 14);
+  }
+
+  // ==================== 流体波纹新增：噪声流粒子（气流跟随） ====================
+  // 从指尖位置发射噪声驱动的流动线条，在光晕之下、画面之上绘制
+
+  function updateFlowParticles() {
+    // 修复流体波纹：确保每帧至少发射 3 个粒子，速度加快时最多 12 个
+    const speedFactor = constrain(palmVelocity / 12, 0.2, 3);
+    const emitCount = floor(3 + 3 * speedFactor);
+
+    // 隐身效果：握拳时粒子略微增强以填补视觉空洞
+    const stealthBoost = isFist ? 1.5 : 1.0;
+
+    const filterNorm = constrain(targetFilterFreq / 8000, 0, 1);
+    const pR = lerp(130, 250, filterNorm);
+    const pG = lerp(90, 190, filterNorm);
+    const pB = lerp(250, 70, filterNorm);
+
+    for (let i = 0; i < emitCount * stealthBoost; i++) {
+      const angle = random(TWO_PI);
+      const speed = random(1, 3 + 2 * speedFactor);
+      flowParticles.push({
+        x: palmX + random(-5, 5),
+        y: palmY + random(-5, 5),
+        vx: cos(angle) * speed * 0.3,
+        vy: sin(angle) * speed * 0.3,
+        life: random(0.6, 1),
+        decay: random(0.01, 0.03),
+        size: random(2, 6) * (0.5 + speedFactor * 0.15),
+        noiseOff: random(1000),
+        r: pR, g: pG, b: pB
+      });
+    }
+
+    // 更新粒子：Perlin 噪声驱动蜿蜒流动
+    for (let i = flowParticles.length - 1; i >= 0; i--) {
+      const p = flowParticles[i];
+      p.noiseOff += 0.03;
+      const noiseAngle = noise(p.noiseOff) * TWO_PI * 3;
+      p.vx += cos(noiseAngle) * 0.15;
+      p.vy += sin(noiseAngle) * 0.15;
+      p.vx *= 0.96;
+      p.vy *= 0.96;
+      p.x += p.vx;
+      p.y += p.vy;
+      p.life -= p.decay;
+
+      if (p.life <= 0) {
+        flowParticles.splice(i, 1);
+        continue;
+      }
+
+      noStroke();
+      fill(p.r, p.g, p.b, p.life * 160);
+      ellipse(p.x, p.y, p.size * p.life * 0.8, p.size * p.life);
+    }
+
+    // 限制总数
+    while (flowParticles.length > MAX_FLOW_PARTICLES) flowParticles.shift();
+  }
+
+  // ==================== 音频参数更新 ====================
+  // 将手势映射到效果器参数
+
+  function updateAudio() {
+    if (!audioStarted) return;
+
+    const normY = constrain(palmY / height, 0, 1);
+    const normX = constrain(palmX / width, 0, 1);
+
+    // Y 坐标 → 混响 wet（手越高 = 越靠近顶部 = normY 越小 = 混响越大）
+    targetReverbWet = map(normY, 0, 1, 0.7, 0.05);
+    reverb.wet.rampTo(targetReverbWet, 0.1);
+
+    // X 坐标 → 滤波器截止频率（左低右高，范围 200Hz ~ 8000Hz）
+    targetFilterFreq = map(normX, 0, 1, 200, 8000);
+    filter.frequency.rampTo(targetFilterFreq, 0.1);
+
+    // 握拳 → 延迟 feedback 和 mix
+    if (isFist) {
+      targetDelayFeedback = 0.5;
+      targetDelayWet = 0.4;
+    } else {
+      targetDelayFeedback = 0.15;
+      targetDelayWet = 0.08;
+    }
+    delay.feedback.rampTo(targetDelayFeedback, 0.1);
+    delay.wet.rampTo(targetDelayWet, 0.1);
+
+    // 速度 → 失真量
+    targetDistortion = constrain(palmVelocity / 18, 0, 0.5);
+    distortion.distortion = targetDistortion;
+    distortion.wet.rampTo(targetDistortion > 0.08 ? targetDistortion * 1.8 : 0, 0.05);
+
+    // 更新参数指示器 UI
+    updateParamUI();
+  }
+
+  /** 更新右上角参数指示条 */
+  function updateParamUI() {
+    document.getElementById('reverb-fill').style.width = map(targetReverbWet, 0.05, 0.7, 0, 100) + '%';
+    document.getElementById('filter-fill').style.width = map(targetFilterFreq, 200, 8000, 0, 100) + '%';
+    document.getElementById('delay-fill').style.width = map(targetDelayWet, 0.08, 0.4, 0, 100) + '%';
+    document.getElementById('dist-fill').style.width = map(targetDistortion, 0, 0.5, 0, 100) + '%';
+  }
+
+  // ==================== 主绘制循环 ====================
+
+  function draw() {
+    background(0);
+
+    if (useMouse) {
+      // ----- 鼠标模拟模式 -----
+      processMouse();
+      drawBackgroundLayer();
+    } else {
+      // ----- 摄像头模式 -----
+      if (!video || video.width === 0) {
+        if (cameraFailed) {
+          // 摄像头不可用：不阻塞绘制，让后面的 S 键提示可以展示
+          drawBackgroundLayer();
+        } else {
+          fill(255);
+          noStroke();
+          textSize(18);
+          text('Waiting for camera...', width / 2, height / 2);
+          return;
+        }
+      } else {
+        processHands();
+        drawCameraLayer();
+
+        // 背景减除隐身效果：捕获阶段提示文字（覆盖在摄像头画面上）
+        if (capturePhase === 'countdown') {
+          // 倒计时逻辑
+          captureFrameCount++;
+          if (captureFrameCount >= 60) { // 约 1 秒
+            captureFrameCount = 0;
+            captureCountdown--;
+          }
+          if (captureCountdown > 0) {
+            // 提示文字
+            push();
+            noStroke();
+            fill(255, 255, 255, 220);
+            textSize(28);
+            textAlign(CENTER, CENTER);
+            text('请离开画面', width / 2, height / 2 - 40);
+            textSize(64);
+            fill(180, 200, 255, map(captureFrameCount, 0, 60, 150, 255));
+            text(captureCountdown, width / 2, height / 2 + 40);
+            textSize(14);
+            fill(255, 255, 255, 140);
+            text('正在拍摄背景…', width / 2, height / 2 + 100);
+            pop();
+          } else {
+            // 倒计时结束：捕获背景
+            captureBackground();
+            capturePhase = 'capturing';
+            captureFrameCount = 0;
+          }
+        } else if (capturePhase === 'capturing') {
+          // 显示"背景已捕获"提示 2 秒
+          captureFrameCount++;
+          push();
+          noStroke();
+          fill(180, 220, 255, 200);
+          textSize(28);
+          textAlign(CENTER, CENTER);
+          text('背景已捕获，请回到画面中', width / 2, height / 2);
+          pop();
+          if (captureFrameCount >= 120) { // 2 秒
+            capturePhase = 'done';
+            captureFrameCount = 0;
+          }
+        }
+      }
+    }
+
+    // --- 隐身效果（修改）: 使用背景减除时取消黑色遮罩 ---
+    const isStealthActive = isFist && !useMouse && bgFull && capturePhase === 'done';
+    if (isStealthActive) {
+      targetVideoAlpha = 255; // 像素减除模式：保持全透明，不下拉亮度
+    } else if (isFist) {
+      targetVideoAlpha = 40;
+    } else {
+      targetVideoAlpha = 255;
+    }
+    videoAlpha = lerp(videoAlpha, targetVideoAlpha, 0.12);
+
+    // 修复隐身效果：鼠标模式下握拳（按住左键）时加深黑色遮罩
+    if (useMouse && isFist) {
+      // 使用独立的 lerp 而非依赖 videoAlpha，确保立即响应
+      const overlayAlpha = lerp(0, 140, 1 - videoAlpha / 255);
+      fill(0, 0, 0, overlayAlpha);
+      noStroke();
+      rect(0, 0, width, height);
+    }
+
+    // 视觉增强：频谱光晕（摄像头/背景层之上，手势特效层之下）
+    drawSpectrumGlow();
+
+    // 特效保活：鼠标模式下始终保持检测活跃；空闲时维持最低粒子发射
+    if (useMouse && audioStarted && frameCount % 30 === 0) {
+      handDetected = true;
+    }
+
+    // --- 共享视觉层：两种模式共用 ---
+    if (handDetected) {
+      drawColorOverlay();
+
+      // 背景减除隐身效果：隐身时不发射任何粒子，仅保留光晕微闪
+      if (!isStealthActive) {
+        // 流体波纹：指尖气流（光晕之下，色彩滤镜之上）
+        updateFlowParticles();
+      }
+
+      drawHandGlow();
+      if (twoHands) drawTwoHandParticles();
+      if (isFist && trailPositions.length > 1) drawTrails();
+      if (palmVelocity > 3) drawGlitch();
+
+      // 视觉增强：指尖粒子喷射（故障层之上但位于 UI 之下）
+      if (!isStealthActive) {
+        updateAndDrawParticles();
+      }
+    }
+
+    // 视觉增强：UI 覆盖层（仪表盘 + 状态文字）
+    if (audioStarted && handDetected) {
+      drawRingGauge();
+      drawStatusText();
+    }
+
+    // 更新音频参数
+    if (audioStarted && handDetected) {
+      updateAudio();
+    }
+
+    // 摄像头模式下未检测到手的提示
+    if (!handDetected && modelLoaded && !useMouse) {
+      if (cameraFailed) {
+        fill(200, 200, 255, 200);
+        noStroke();
+        textSize(18);
+        text('未检测到摄像头 — 按 S 键使用鼠标模拟模式', width / 2, height / 2 - 10);
+        textSize(13);
+        fill(180, 180, 220, 140);
+        text('如需重新使用摄像头，请允许权限后刷新页面', width / 2, height / 2 + 25);
+      } else {
+        fill(255, 255, 255, 100);
+        noStroke();
+        textSize(16);
+        text('将手放入摄像头画面中', width / 2, height / 2);
+      }
+    }
+
+    // 视觉增强：隐藏系统光标 + 自定义魔法光标
+    if (audioStarted && handDetected) {
+      noCursor();
+      drawCustomCursor();
+    } else {
+      cursor();
+    }
+
+    // =============== 修复隐身效果：鼠标按住时显示覆盖文字 ===============
+    if (useMouse && isFist) {
+      push();
+      const textPulse = 1 + 0.06 * sin(frameCount * 0.08);
+      noStroke();
+      fill(180, 200, 255, 70 + 40 * sin(frameCount * 0.06));
+      textSize(22 * textPulse);
+      textAlign(CENTER, CENTER);
+      text('⚡ 已隐入声波 ⚡', width / 2, height / 2);
+      pop();
+    }
+
+    // =============== 修复流体波纹：调试圆点（强制可见，验证绘制通道） ===============
+    push();
+    noStroke();
+    // 三个彩色半透明圆点，始终在鼠标位置绘制
+    fill(255, 100, 100, 120);
+    ellipse(mouseX, mouseY, 10, 10);
+    fill(100, 200, 255, 100);
+    ellipse(mouseX - 12, mouseY + 6, 7, 7);
+    fill(255, 220, 80, 100);
+    ellipse(mouseX + 12, mouseY + 6, 7, 7);
+    pop();
+  }
+
+  // ==================== 窗口大小调整 ====================
+
+  function windowResized() {
+    resizeCanvas(windowWidth, windowHeight);
+  }
+
+  // ==================== 启动按钮事件 ====================
+
+  document.getElementById('start-btn').addEventListener('click', async () => {
+    const btn = document.getElementById('start-btn');
+    btn.textContent = '正在启动...';
+    btn.style.pointerEvents = 'none';
+    btn.style.opacity = '0.5';
+
+    try {
+      await initAudio();
+      btn.style.display = 'none';
+      document.getElementById('status-hint').style.opacity = '1';
+      // 背景减除隐身效果：摄像头模式下启动后进入背景捕获阶段
+      if (!useMouse && !cameraFailed) {
+        capturePhase = 'countdown';
+        captureCountdown = 5; // 给足用户离开画面的时间
+        captureFrameCount = 0;
+        document.getElementById('status-hint').textContent = '准备拍摄背景… 请离开画面';
+      }
+    } catch (e) {
+      console.error('Audio init failed:', e);
+      btn.textContent = '启动失败，请刷新重试';
+      btn.style.pointerEvents = 'auto';
+      btn.style.opacity = '1';
+    }
+  });
+
+  // ==================== 鼠标模拟按钮事件 ====================
+
+  document.getElementById('mouse-mode-btn').addEventListener('click', () => {
+    useMouse = true;
+    modelLoaded = true;
+    handDetected = true;
+    // 隐藏加载层和鼠标模拟按钮
+    document.getElementById('loading-overlay').style.display = 'none';
+    document.getElementById('mouse-mode-btn').style.display = 'none';
+    // 显示音频启动按钮
+    const btn = document.getElementById('start-btn');
+    btn.style.display = 'block';
+    btn.textContent = '点 击 启 动 音 频';
+    btn.style.pointerEvents = 'auto';
+    btn.style.opacity = '1';
+    document.getElementById('status-hint').textContent = '鼠标模拟模式 — 移动鼠标控制效果器，点击按钮启动音频';
+  });
+
+  // ==================== 键盘快捷键 ====================
+  // H: 切换参数面板  |  S: 显示鼠标模拟模式入口
+
+  function keyPressed() {
+    if (key === 'h' || key === 'H') {
+      const params = document.getElementById('params');
+      params.classList.toggle('visible');
+    }
+    if (key === 's' || key === 'S') {
+      const mmBtn = document.getElementById('mouse-mode-btn');
+      // 仅当鼠标模拟按钮未显示且 useMouse 仍为 false 时才显示它
+      if (mmBtn.style.display !== 'block' && !useMouse) {
+        mmBtn.style.display = 'block';
+        document.getElementById('status-hint').textContent = '点击 "🖱 鼠标模拟模式" 使用鼠标操控，或等待模型加载后使用摄像头';
+      }
+    }
+  }
+  </script>
+</body>
+</html>
